@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import re
 import time
-from dataclasses import dataclass, field
-from typing import Callable
+from dataclasses import dataclass
 
 from app.lhm import read_lhm_temps
-from app.system_tools import resolve_executable, run_hidden, run_powershell
+from app.pdh import read_thermal_zone_celsius
+from app.system_tools import resolve_executable, run_hidden
 
-# Probing spawns helper processes, so back off after a source proves unavailable.
-PROBE_BACKOFF_SECONDS = 60.0
+LHM_RETRY_SECONDS = 60.0
 
 
 @dataclass
@@ -30,7 +28,7 @@ def _parse_float(value: str | None) -> float | None:
         return None
 
 
-def _read_nvidia_gpu_temp_direct() -> float | None:
+def _read_nvidia_gpu_temp() -> float | None:
     nvidia_smi = resolve_executable("nvidia-smi")
     if nvidia_smi is None:
         return None
@@ -49,141 +47,44 @@ def _read_nvidia_gpu_temp_direct() -> float | None:
     return _parse_float(result.stdout.strip().splitlines()[0])
 
 
-def _read_nvidia_gpu_temp_powershell() -> float | None:
-    script = (
-        "nvidia-smi --query-gpu=temperature.gpu "
-        "--format=csv,noheader,nounits 2>$null | Select-Object -First 1"
-    )
-    result = run_powershell(script, timeout=5)
-    if result is None or result.returncode != 0 or not result.stdout.strip():
-        return None
-
-    return _parse_float(result.stdout.strip().splitlines()[0])
-
-
-def _read_cpu_temp_typeperf() -> float | None:
-    typeperf = resolve_executable("typeperf")
-    if typeperf is None:
-        return None
-
-    result = run_hidden(
-        [str(typeperf), r"\Thermal Zone Information(*)\Temperature", "-sc", "1"],
-        timeout=12,
-    )
-    if result is None or result.returncode != 0:
-        return None
-
-    temps = []
-    for line in result.stdout.splitlines():
-        match = re.search(r'"([0-9]+(?:\.[0-9]+)?)"\s*$', line.strip())
-        if not match:
-            continue
-        kelvin = _parse_float(match.group(1))
-        if kelvin is None:
-            continue
-        celsius = kelvin - 273.15
-        if -20 <= celsius <= 120:
-            temps.append(celsius)
-
-    if not temps:
-        return None
-    return round(max(temps), 1)
-
-
-def _read_cpu_temp_powershell() -> float | None:
-    script = (
-        "$samples = Get-Counter -Counter '\\Thermal Zone Information(*)\\Temperature' "
-        "-ErrorAction SilentlyContinue | Select-Object -ExpandProperty CounterSamples; "
-        "if ($samples) { "
-        "  ($samples | ForEach-Object { $_.CookedValue - 273.15 } | Measure-Object -Maximum).Maximum "
-        "}"
-    )
-    result = run_powershell(script, timeout=8)
-    if result is None or result.returncode != 0 or not result.stdout.strip():
-        return None
-
-    celsius = _parse_float(result.stdout.strip().splitlines()[-1])
-    if celsius is None or not (-20 <= celsius <= 120):
-        return None
-    return round(celsius, 1)
-
-
-@dataclass
-class _CachedReader:
-    """Remembers the reader that worked so dead probes stop spawning processes."""
-
-    readers: tuple[tuple[str, Callable[[], float | None]], ...]
-    chosen: tuple[str, Callable[[], float | None]] | None = field(default=None)
-    retry_after: float = 0.0
-
-    def read(self) -> tuple[float | None, str | None]:
-        if self.chosen is not None:
-            name, reader = self.chosen
-            value = reader()
-            if value is not None:
-                return value, name
-            self.chosen = None
-
-        if time.monotonic() < self.retry_after:
-            return None, None
-
-        for name, reader in self.readers:
-            value = reader()
-            if value is not None:
-                self.chosen = (name, reader)
-                return value, name
-
-        self.retry_after = time.monotonic() + PROBE_BACKOFF_SECONDS
-        return None, None
-
-
-_cpu_reader = _CachedReader(
-    readers=(
-        ("Thermal Zone", _read_cpu_temp_typeperf),
-        ("Thermal Zone", _read_cpu_temp_powershell),
-    )
-)
-
-_gpu_reader = _CachedReader(
-    readers=(
-        ("nvidia-smi", _read_nvidia_gpu_temp_direct),
-        ("nvidia-smi", _read_nvidia_gpu_temp_powershell),
-    )
-)
-
 _lhm_retry_after = 0.0
-
-
-def _read_lhm_throttled():
-    """Query LibreHardwareMonitor, backing off while it isn't running."""
-    global _lhm_retry_after
-
-    if time.monotonic() < _lhm_retry_after:
-        return None
-
-    snapshot = read_lhm_temps()
-    if snapshot.source is None:
-        _lhm_retry_after = time.monotonic() + PROBE_BACKOFF_SECONDS
-        return None
-
-    return snapshot
+_skip_lhm = False
+_skip_nvidia = False
 
 
 def fetch_hardware() -> HardwareSnapshot:
-    lhm = _read_lhm_throttled()
-    cpu = lhm.cpu_c if lhm else None
-    gpu = lhm.gpu_c if lhm else None
-    sources = [lhm.source] if lhm and lhm.source else []
+    global _lhm_retry_after, _skip_lhm, _skip_nvidia
+
+    cpu = None
+    gpu = None
+    sources: list[str] = []
+
+    if not _skip_lhm and time.monotonic() >= _lhm_retry_after:
+        lhm = read_lhm_temps()
+        if lhm.source is None:
+            try:
+                import wmi  # type: ignore  # noqa: F401
+            except ImportError:
+                _skip_lhm = True
+            else:
+                _lhm_retry_after = time.monotonic() + LHM_RETRY_SECONDS
+        else:
+            cpu = lhm.cpu_c
+            gpu = lhm.gpu_c
+            sources.append(lhm.source)
 
     if cpu is None:
-        cpu, cpu_source = _cpu_reader.read()
-        if cpu_source and cpu_source not in sources:
-            sources.append(cpu_source)
+        cpu = read_thermal_zone_celsius()
+        if cpu is not None:
+            sources.append("Thermal Zone")
 
-    if gpu is None:
-        gpu, gpu_source = _gpu_reader.read()
-        if gpu_source and gpu_source not in sources:
-            sources.append(gpu_source)
+    if gpu is None and not _skip_nvidia:
+        if resolve_executable("nvidia-smi") is None:
+            _skip_nvidia = True
+        else:
+            gpu = _read_nvidia_gpu_temp()
+            if gpu is not None:
+                sources.append("nvidia-smi")
 
     return HardwareSnapshot(
         cpu_c=cpu,

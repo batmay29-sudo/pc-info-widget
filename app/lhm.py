@@ -1,11 +1,8 @@
-"""Read CPU/GPU temps from LibreHardwareMonitor or OpenHardwareMonitor WMI."""
+"""Read CPU/GPU temps from LibreHardwareMonitor via WMI (no PowerShell)."""
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
-
-from app.system_tools import run_powershell
 
 CPU_NAME_PRIORITY = (
     "cpu package",
@@ -25,33 +22,6 @@ GPU_NAME_PRIORITY = (
     "gpu",
 )
 
-LHM_QUERY_SCRIPT = r"""
-$namespaces = @('root\LibreHardwareMonitor', 'root\OpenHardwareMonitor')
-$sensors = @()
-
-foreach ($ns in $namespaces) {
-    $batch = Get-CimInstance -Namespace $ns -ClassName Sensor -ErrorAction SilentlyContinue |
-        Where-Object {
-            ($_.SensorType -eq 'Temperature' -or $_.SensorType -eq 3) -and $null -ne $_.Value
-        }
-    if ($batch) {
-        $sensors = @($batch)
-        break
-    }
-}
-
-$result = @()
-foreach ($sensor in $sensors) {
-    $result += [ordered]@{
-        Name = [string]$sensor.Name
-        Value = [double]$sensor.Value
-        Parent = [string]$sensor.Parent
-    }
-}
-
-$result | ConvertTo-Json -Compress
-"""
-
 
 @dataclass
 class LhmSnapshot:
@@ -61,7 +31,7 @@ class LhmSnapshot:
 
 
 def _pick_sensor(
-    sensors: list[dict],
+    sensors: list,
     priorities: tuple[str, ...],
     parent_hint: str | None = None,
 ) -> float | None:
@@ -73,13 +43,13 @@ def _pick_sensor(
         scoped = [
             sensor
             for sensor in sensors
-            if parent_hint.lower() in str(sensor.get("Parent", "")).lower()
+            if parent_hint.lower() in str(getattr(sensor, "Parent", "")).lower()
         ] or sensors
 
     lowered = {
-        str(sensor.get("Name", "")).lower(): float(sensor["Value"])
+        str(getattr(sensor, "Name", "")).lower(): float(sensor.Value)
         for sensor in scoped
-        if sensor.get("Value") is not None
+        if getattr(sensor, "Value", None) is not None
     }
 
     for name in priorities:
@@ -91,28 +61,32 @@ def _pick_sensor(
 
 
 def read_lhm_temps() -> LhmSnapshot:
-    result = run_powershell(LHM_QUERY_SCRIPT, timeout=8)
-    if result is None:
-        return LhmSnapshot(cpu_c=None, gpu_c=None, source=None)
-
-    if result.returncode != 0 or not result.stdout.strip():
-        return LhmSnapshot(cpu_c=None, gpu_c=None, source=None)
-
+    """Requires LibreHardwareMonitor running *and* the optional `wmi` package."""
     try:
-        payload = json.loads(result.stdout)
-    except json.JSONDecodeError:
+        import wmi  # type: ignore
+    except ImportError:
         return LhmSnapshot(cpu_c=None, gpu_c=None, source=None)
 
-    if isinstance(payload, dict):
-        sensors = [payload]
-    elif isinstance(payload, list):
-        sensors = payload
-    else:
+    sensors = []
+    for namespace in ("root\\LibreHardwareMonitor", "root\\OpenHardwareMonitor"):
+        try:
+            connection = wmi.WMI(namespace=namespace)
+            sensors = [
+                sensor
+                for sensor in connection.Sensor()
+                if str(getattr(sensor, "SensorType", "")).lower() == "temperature"
+                and getattr(sensor, "Value", None) is not None
+            ]
+        except Exception:
+            sensors = []
+        if sensors:
+            break
+
+    if not sensors:
         return LhmSnapshot(cpu_c=None, gpu_c=None, source=None)
 
     cpu = _pick_sensor(sensors, CPU_NAME_PRIORITY, parent_hint="cpu")
     gpu = _pick_sensor(sensors, GPU_NAME_PRIORITY, parent_hint="gpu")
-
     if cpu is None and gpu is None:
         return LhmSnapshot(cpu_c=None, gpu_c=None, source=None)
 

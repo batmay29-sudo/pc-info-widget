@@ -48,6 +48,11 @@ def _hidden_startupinfo() -> subprocess.STARTUPINFO | None:
 
 def run_hidden(command: list[str], timeout: float) -> subprocess.CompletedProcess | None:
     """Run a command with no visible console window. Returns None on failure."""
+    flags = CREATE_NO_WINDOW
+    # Prevent a 64-bit console tool launched from 32-bit Python from flashing.
+    if os.name == "nt":
+        flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+
     try:
         return subprocess.run(
             command,
@@ -55,8 +60,9 @@ def run_hidden(command: list[str], timeout: float) -> subprocess.CompletedProces
             text=True,
             timeout=timeout,
             check=False,
+            stdin=subprocess.DEVNULL,
             startupinfo=_hidden_startupinfo(),
-            creationflags=CREATE_NO_WINDOW,
+            creationflags=flags,
         )
     except (FileNotFoundError, OSError, subprocess.SubprocessError):
         return None

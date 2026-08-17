@@ -111,9 +111,9 @@ in place and preserves `config.json`.
 
 Temperature sources are tried in this order:
 
-1. **[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)** (or Open Hardware Monitor) via WMI — **best CPU/GPU readings**. Keep LHM running in the background.
-2. **CPU fallback**: Windows thermal zone performance counters (`typeperf` / `Get-Counter`).
-3. **GPU fallback**: `nvidia-smi` (works with 32-bit Python via Sysnative path resolution).
+1. **[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)** via the optional `wmi` package — **best CPU/GPU readings**. Keep LHM running in the background.
+2. **CPU fallback**: Windows thermal zone counters through the PDH API (no helper process).
+3. **GPU fallback**: `nvidia-smi` launched with no console window.
 
 Note: thermal zone CPU readings reflect ACPI zone temps, not always the CPU die. Install LibreHardwareMonitor for precise CPU temps.
 
