@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Build / installer output
+build/
+dist/
+Output/
+
+# Local runtime config (created on first launch)
+config.json
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
