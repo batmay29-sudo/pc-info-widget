@@ -3,7 +3,6 @@
 A small always-on-top desktop widget for Windows that shows:
 
 - Local time and date
-- Current weather (via [Open-Meteo](https://open-meteo.com/), no API key)
 - CPU and GPU temperatures
 
 Default theme: **full black background** with **dark red** readable text, rounded corners, and a thin red border.
@@ -33,15 +32,13 @@ copy config.example.json config.json
 python run.py
 ```
 
-Edit `config.json` to set your latitude, longitude, and city label.
-
 ## Controls
 
 - **Drag** anywhere on the widget to move it (frameless window). Position is remembered.
 - **Drag edges or corners** to resize. Size is remembered.
-- **Click `°C` / `°F`** next to `WEATHER` or `HARDWARE` to toggle that section's unit. The two are independent.
+- **Click `°C` / `°F`** next to `HARDWARE` to toggle temperature units.
 - **Click the date** to switch between `MM/DD/YY` and `DD/MM/YY`.
-- **Right-click** for menu: weather unit, hardware unit, date format, **lock position**, **lock size**, toggle always-on-top, **check for updates**, exit.
+- **Right-click** for menu: hardware unit, date format, **lock position**, **lock size**, toggle always-on-top, **check for updates**, exit.
 
 The clock shows hours stacked above minutes, with the weekday and numeric date beside it.
 
@@ -51,10 +48,6 @@ The clock shows hours stacked above minutes, with the weekday and numeric date b
 
 | Key | Description |
 |-----|-------------|
-| `latitude` / `longitude` | Weather location (auto-filled when `auto_location` is true) |
-| `city_label` | Display name shown in the widget, e.g. `Girard, KS` |
-| `auto_location` | Detect location from your public IP on startup (default true) |
-| `weather_refresh_seconds` | How often to refresh weather (default 600) |
 | `hardware_refresh_seconds` | How often to refresh temps (default 5) |
 | `always_on_top` | Keep widget above other windows |
 | `frameless` | Borderless draggable widget (default true) |
@@ -62,7 +55,6 @@ The clock shows hours stacked above minutes, with the weekday and numeric date b
 | `size_locked` | Prevent resizing the widget (default false) |
 | `window_x` / `window_y` | Saved on-screen position |
 | `temperature_unit` | `celsius` or `fahrenheit` for hardware temps |
-| `weather_unit` | `celsius` or `fahrenheit` for the weather line |
 | `date_format` | `mdy` for MM/DD/YY, `dmy` for DD/MM/YY |
 | `update_url` | Release manifest or GitHub releases API URL; empty disables updates |
 | `auto_check_updates` | Check quietly on startup and prompt only when an update exists |

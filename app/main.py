@@ -1,4 +1,4 @@
-"""PC info widget — time, weather, CPU/GPU temps."""
+"""PC info widget — time and CPU/GPU temps."""
 
 from __future__ import annotations
 
@@ -20,13 +20,12 @@ from app.updater import (
     launch_installer,
 )
 from app.version import get_version
-from app.weather import fetch_weather
 from app.window_shape import apply_rounded_region, draw_rounded_panel
 from themes import dark_red as theme
 
 # Floors only; the effective minimum is measured from the laid-out content.
 MIN_WIDTH = 300
-MIN_HEIGHT = 220
+MIN_HEIGHT = 160
 RESIZE_EDGE = 10
 RESIZE_CURSORS = {
     "n": "sb_v_double_arrow",
@@ -75,7 +74,6 @@ class InfoApp:
         self._drag_offset_x = 0
         self._drag_offset_y = 0
         self._hardware_snapshot = None
-        self._weather_snapshot = None
         self._results: queue.Queue[tuple[str, object]] = queue.Queue()
         self._locked = tk.BooleanVar(value=bool(self.config.get("locked", False)))
         self._size_locked = tk.BooleanVar(value=bool(self.config.get("size_locked", False)))
@@ -98,10 +96,8 @@ class InfoApp:
         self._bind_context_menu(self.root)
         self.root.bind("<Configure>", self._on_configure)
 
-        self._weather_refresh_ms = int(self.config["weather_refresh_seconds"] * 1000)
         self._hardware_refresh_ms = int(self.config["hardware_refresh_seconds"] * 1000)
 
-        self.root.after(100, self._refresh_weather)
         self.root.after(200, self._refresh_hardware)
         self.root.after(200, self._poll_results)
         self._tick_clock()
@@ -112,10 +108,6 @@ class InfoApp:
     @property
     def _hardware_unit(self) -> str:
         return str(self.config.get("temperature_unit", "celsius"))
-
-    @property
-    def _weather_unit(self) -> str:
-        return str(self.config.get("weather_unit", "fahrenheit"))
 
     @property
     def _update_url(self) -> str:
@@ -159,9 +151,12 @@ class InfoApp:
             fg=theme.TEXT_BRIGHT,
             font=font,
             bd=0,
+            borderwidth=0,
             padx=0,
             pady=0,
+            relief="flat",
             highlightthickness=0,
+            highlightbackground=theme.BACKGROUND,
         )
 
     def _clickable(self, parent: tk.Widget, text: str, command) -> tk.Label:
@@ -187,7 +182,8 @@ class InfoApp:
         )
         self.canvas.place(x=0, y=0, relwidth=1, relheight=1)
 
-        inset = theme.BORDER_WIDTH + 10
+        # Keep content inside the rounded clip so the border cannot cut glyphs.
+        inset = max(18, theme.CORNER_RADIUS)
         self._content_inset = inset
         frame = self.content = tk.Frame(self.root, bg=theme.BACKGROUND)
         frame.place(
@@ -198,9 +194,10 @@ class InfoApp:
             width=-inset * 2,
             height=-inset * 2,
         )
+        frame.lift()
 
         header = tk.Frame(frame, bg=theme.BACKGROUND)
-        header.pack(anchor="w", fill="x", pady=(0, 8))
+        header.pack(anchor="w", fill="x", pady=(6, 8))
 
         clock_font = tkfont.Font(
             root=self.root,
@@ -208,23 +205,36 @@ class InfoApp:
             size=theme.SIZE_TIME,
             weight="bold",
         )
-        line_height = clock_font.metrics("linespace")
-        # Overlap the built-in leading so the two digit rows sit close together.
-        step = line_height - int(line_height * theme.CLOCK_TIGHTEN)
-
-        clock = tk.Frame(
-            header,
-            bg=theme.BACKGROUND,
-            width=clock_font.measure("00"),
-            height=step + line_height,
+        extra_leading = max(
+            0,
+            clock_font.metrics("linespace")
+            - clock_font.metrics("ascent")
+            - clock_font.metrics("descent"),
         )
+        # Pull the rows together by the unused leading only — not into the glyphs.
+        tighten = extra_leading + max(
+            0, int(clock_font.metrics("linespace") * theme.CLOCK_TIGHTEN)
+        )
+
+        clock = tk.Frame(header, bg=theme.BACKGROUND)
         clock.pack(side="left")
-        clock.pack_propagate(False)
 
         self.hour_label = self._clock_digit(clock, clock_font)
-        self.hour_label.place(x=0, y=0)
-
         self.minute_label = self._clock_digit(clock, clock_font)
+        self.root.update_idletasks()
+
+        digit_h = max(self.hour_label.winfo_reqheight(), 1)
+        digit_w = max(
+            self.hour_label.winfo_reqwidth(),
+            self.minute_label.winfo_reqwidth(),
+            clock_font.measure("88"),
+            clock_font.measure("00"),
+            1,
+        )
+        step = max(digit_h - tighten, digit_h // 2)
+        clock.configure(width=digit_w, height=step + digit_h)
+        clock.pack_propagate(False)
+        self.hour_label.place(x=0, y=0)
         self.minute_label.place(x=0, y=step)
 
         date_block = tk.Frame(header, bg=theme.BACKGROUND)
@@ -242,21 +252,6 @@ class InfoApp:
         self.date_label = self._clickable(date_block, "", self._toggle_date_format)
         self.date_label.configure(font=theme.FONT_BODY)
         self.date_label.pack(anchor="w", pady=(2, 0))
-
-        weather_header = tk.Frame(frame, bg=theme.BACKGROUND)
-        weather_header.pack(fill="x")
-
-        self._label(weather_header, "WEATHER", "DarkRedSection.TLabel").pack(side="left")
-
-        self.weather_toggle = self._clickable(
-            weather_header,
-            _unit_label(self._weather_unit),
-            self._toggle_weather_unit,
-        )
-        self.weather_toggle.pack(side="right")
-
-        self.weather_label = self._label(frame, "Loading weather...")
-        self.weather_label.pack(anchor="w", pady=(2, 10))
 
         hardware_header = tk.Frame(frame, bg=theme.BACKGROUND)
         hardware_header.pack(fill="x")
@@ -326,18 +321,13 @@ class InfoApp:
                 theme.BORDER_WIDTH,
             )
             apply_rounded_region(self.root, theme.CORNER_RADIUS)
+            self.content.lift()
 
     def _toggle_hardware_unit(self) -> None:
         self.config["temperature_unit"] = _flip_unit(self._hardware_unit)
         save_config(self.config)
         self.hardware_toggle.config(text=_unit_label(self._hardware_unit))
         self._render_hardware()
-
-    def _toggle_weather_unit(self) -> None:
-        self.config["weather_unit"] = _flip_unit(self._weather_unit)
-        save_config(self.config)
-        self.weather_toggle.config(text=_unit_label(self._weather_unit))
-        self._render_weather()
 
     def _toggle_date_format(self) -> None:
         day_first = str(self.config.get("date_format", "mdy")).lower() in DAY_FIRST_ALIASES
@@ -492,7 +482,6 @@ class InfoApp:
             disabledforeground=theme.TEXT_MUTED,
             borderwidth=0,
         )
-        menu.add_command(label="Weather °C / °F", command=self._toggle_weather_unit)
         menu.add_command(label="Hardware °C / °F", command=self._toggle_hardware_unit)
         menu.add_command(label="Date MM/DD/YY / DD/MM/YY", command=self._toggle_date_format)
         menu.add_separator()
@@ -511,7 +500,7 @@ class InfoApp:
         menu.add_command(label="Check for updates...", command=self._check_updates)
         menu.add_command(label=f"Version {get_version()}", state="disabled")
         menu.add_separator()
-        menu.add_command(label="Exit", command=self.root.destroy)
+        menu.add_command(label="Exit", command=self._exit_app)
         return menu
 
     def _bind_context_menu(self, widget: tk.Widget) -> None:
@@ -520,10 +509,28 @@ class InfoApp:
             self._bind_context_menu(child)
 
     def _show_context_menu(self, event: tk.Event) -> None:
+        # Do not grab_release immediately: on Windows that orphans the popup
+        # until the next click.
+        self.context_menu.tk_popup(event.x_root, event.y_root)
+
+    def _dismiss_menu(self) -> None:
         try:
-            self.context_menu.tk_popup(event.x_root, event.y_root)
-        finally:
+            self.context_menu.unpost()
             self.context_menu.grab_release()
+        except tk.TclError:
+            pass
+
+    def _exit_app(self) -> None:
+        self._dismiss_menu()
+        self._close_update_dialog()
+        self.root.after(50, self._destroy_app)
+
+    def _destroy_app(self) -> None:
+        try:
+            self.root.quit()
+            self.root.destroy()
+        except tk.TclError:
+            pass
 
     def _toggle_lock(self) -> None:
         self.config["locked"] = self._locked.get()
@@ -569,10 +576,7 @@ class InfoApp:
 
             if payload is None:
                 continue
-            if kind == "weather":
-                self._weather_snapshot = payload
-                self._render_weather()
-            elif kind == "hardware":
+            if kind == "hardware":
                 self._hardware_snapshot = payload
                 self._render_hardware()
             elif kind == "update":
@@ -708,31 +712,7 @@ class InfoApp:
             )
             return
 
-        self.root.after(800, self.root.destroy)
-
-    def _refresh_weather(self) -> None:
-        latitude = float(self.config["latitude"])
-        longitude = float(self.config["longitude"])
-        location = str(self.config.get("city_label", "Local"))
-
-        self._run_in_background(
-            "weather",
-            lambda: fetch_weather(latitude, longitude, location),
-        )
-        self.root.after(self._weather_refresh_ms, self._refresh_weather)
-
-    def _render_weather(self) -> None:
-        snapshot = self._weather_snapshot
-        if snapshot is None:
-            return
-
-        if snapshot.temperature_c is None:
-            weather_text = f"{snapshot.location}  ·  {snapshot.condition}"
-        else:
-            temperature = format_temp(snapshot.temperature_c, self._weather_unit)
-            weather_text = f"{snapshot.location}  ·  {temperature}  ·  {snapshot.condition}"
-
-        self.weather_label.config(text=weather_text)
+        self.root.after(800, self._destroy_app)
 
     def _render_hardware(self) -> None:
         snapshot = self._hardware_snapshot

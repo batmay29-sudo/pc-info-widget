@@ -1,9 +1,4 @@
 {
-  "latitude": 40.7128,
-  "longitude": -74.0060,
-  "city_label": "New York",
-  "auto_location": true,
-  "weather_refresh_seconds": 600,
   "hardware_refresh_seconds": 5,
   "always_on_top": true,
   "frameless": true,
@@ -11,12 +6,11 @@
   "size_locked": false,
   "date_format": "mdy",
   "temperature_unit": "celsius",
-  "weather_unit": "fahrenheit",
   "update_url": "",
   "auto_check_updates": true,
   "auto_height": true,
   "window_width": 320,
-  "window_height": 280,
+  "window_height": 200,
   "window_x": 80,
   "window_y": 80
 }

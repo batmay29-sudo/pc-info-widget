@@ -24,8 +24,8 @@ FONT_STACK = (
 )
 FONT_FAMILY = FONT_STACK[-1]
 
-# Fraction of the clock's line height removed so the digits stack tightly.
-CLOCK_TIGHTEN = 0.28
+# Unused; clock spacing is derived from font ascent/descent at runtime.
+CLOCK_TIGHTEN = 0.08
 
 SIZE_TIME = 17
 SIZE_WEEKDAY = 12
