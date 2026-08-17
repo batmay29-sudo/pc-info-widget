@@ -25,14 +25,6 @@ Outputs:
 
 The installer adds Start Menu and optional desktop/startup shortcuts. `config.json` is created beside the exe on first launch from the bundled example.
 
-## Quick start (development)
-
-```powershell
-pip install -r requirements.txt
-copy config.example.json config.json
-python run.py
-```
-
 Edit `config.json` to set your latitude, longitude, and city label.
 
 ## Controls
