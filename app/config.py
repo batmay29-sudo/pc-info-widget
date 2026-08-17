@@ -15,7 +15,7 @@ DEFAULT_CONFIG = {
     "size_locked": False,
     "date_format": "mdy",
     "temperature_unit": "celsius",
-    "update_url": "",
+    "update_url": "https://api.github.com/repos/batmay29-sudo/pc-info-widget/releases/latest",
     "auto_check_updates": True,
     "auto_height": True,
     "window_width": 320,

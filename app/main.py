@@ -91,10 +91,12 @@ class InfoApp:
         self._configure_styles()
         self._build_ui()
         self._apply_content_minimum()
-        self.context_menu = self._build_context_menu()
+        self._menu_window: tk.Toplevel | None = None
         self._bind_drag(self.root)
         self._bind_context_menu(self.root)
         self.root.bind("<Configure>", self._on_configure)
+        self.root.bind_all("<Button-1>", self._dismiss_menu_if_outside, add="+")
+        self.root.bind_all("<Escape>", lambda _event: self._dismiss_menu(), add="+")
 
         self._hardware_refresh_ms = int(self.config["hardware_refresh_seconds"] * 1000)
 
@@ -470,64 +472,147 @@ class InfoApp:
         self.config["window_height"] = self.root.winfo_height()
         save_config(self.config)
 
-    def _build_context_menu(self) -> tk.Menu:
-        menu = tk.Menu(
-            self.root,
-            tearoff=0,
-            bg=theme.BACKGROUND,
-            fg=theme.TEXT,
-            activebackground=theme.ACCENT,
-            activeforeground=theme.TEXT_BRIGHT,
-            selectcolor=theme.TEXT_BRIGHT,
-            disabledforeground=theme.TEXT_MUTED,
-            borderwidth=0,
-        )
-        menu.add_command(label="Hardware °C / °F", command=self._toggle_hardware_unit)
-        menu.add_command(label="Date MM/DD/YY / DD/MM/YY", command=self._toggle_date_format)
-        menu.add_separator()
-        menu.add_checkbutton(
-            label="Lock position",
-            variable=self._locked,
-            command=self._toggle_lock,
-        )
-        menu.add_checkbutton(
-            label="Lock size",
-            variable=self._size_locked,
-            command=self._toggle_size_lock,
-        )
-        menu.add_command(label="Toggle always on top", command=self._toggle_always_on_top)
-        menu.add_separator()
-        menu.add_command(label="Check for updates...", command=self._check_updates)
-        menu.add_command(label=f"Version {get_version()}", state="disabled")
-        menu.add_separator()
-        menu.add_command(label="Exit", command=self._exit_app)
-        return menu
-
     def _bind_context_menu(self, widget: tk.Widget) -> None:
         widget.bind("<Button-3>", self._show_context_menu, add="+")
         for child in widget.winfo_children():
             self._bind_context_menu(child)
 
     def _show_context_menu(self, event: tk.Event) -> None:
-        # Do not grab_release immediately: on Windows that orphans the popup
-        # until the next click.
-        self.context_menu.tk_popup(event.x_root, event.y_root)
+        # Native tk.Menu popups leave an HWND behind on Windows when a
+        # frameless always-on-top window is destroyed from the menu callback.
+        self._dismiss_menu()
+        win = tk.Toplevel(self.root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.configure(bg=theme.BORDER)
 
-    def _dismiss_menu(self) -> None:
+        inner = tk.Frame(win, bg=theme.BACKGROUND)
+        inner.pack(fill="both", expand=True, padx=1, pady=1)
+
+        def add_item(
+            text: str,
+            command=None,
+            *,
+            disabled: bool = False,
+            checked: bool | None = None,
+        ) -> None:
+            prefix = ""
+            if checked is True:
+                prefix = "✓  "
+            elif checked is False:
+                prefix = "    "
+            row = tk.Label(
+                inner,
+                text=prefix + text,
+                bg=theme.BACKGROUND,
+                fg=theme.TEXT_MUTED if disabled else theme.TEXT,
+                font=theme.FONT_BODY,
+                anchor="w",
+                padx=12,
+                pady=4,
+                cursor="" if disabled else "hand2",
+            )
+            row.pack(fill="x")
+            if disabled:
+                return
+
+            def on_enter(_event, widget=row) -> None:
+                widget.configure(bg=theme.ACCENT, fg=theme.TEXT_BRIGHT)
+
+            def on_leave(_event, widget=row) -> None:
+                widget.configure(bg=theme.BACKGROUND, fg=theme.TEXT)
+
+            def on_click(_event, action=command) -> None:
+                self._dismiss_menu()
+                if action is not None:
+                    self.root.after_idle(action)
+
+            row.bind("<Enter>", on_enter)
+            row.bind("<Leave>", on_leave)
+            row.bind("<Button-1>", on_click)
+
+        def add_separator() -> None:
+            tk.Frame(inner, bg=theme.BORDER, height=1).pack(fill="x", padx=10, pady=3)
+
+        add_item("Hardware °C / °F", self._toggle_hardware_unit)
+        add_item("Date MM/DD/YY / DD/MM/YY", self._toggle_date_format)
+        add_separator()
+        add_item(
+            "Lock position",
+            self._menu_toggle_lock,
+            checked=bool(self._locked.get()),
+        )
+        add_item(
+            "Lock size",
+            self._menu_toggle_size_lock,
+            checked=bool(self._size_locked.get()),
+        )
+        add_item("Toggle always on top", self._toggle_always_on_top)
+        add_separator()
+        add_item("Check for updates...", self._check_updates)
+        add_item(f"Version {get_version()}", disabled=True)
+        add_separator()
+        add_item("Exit", self._exit_app)
+
+        win.update_idletasks()
+        width = win.winfo_reqwidth()
+        height = win.winfo_reqheight()
+        x = min(max(0, event.x_root), win.winfo_screenwidth() - width)
+        y = min(max(0, event.y_root), win.winfo_screenheight() - height)
+        win.geometry(f"+{x}+{y}")
         try:
-            self.context_menu.unpost()
-            self.context_menu.grab_release()
+            win.grab_set()
+            win.focus_force()
         except tk.TclError:
             pass
+        self._menu_window = win
+
+    def _dismiss_menu_if_outside(self, event: tk.Event) -> None:
+        win = self._menu_window
+        if win is None:
+            return
+        try:
+            inside = (
+                win.winfo_rootx() <= event.x_root < win.winfo_rootx() + win.winfo_width()
+                and win.winfo_rooty() <= event.y_root < win.winfo_rooty() + win.winfo_height()
+            )
+        except tk.TclError:
+            self._dismiss_menu()
+            return
+        if not inside:
+            self._dismiss_menu()
+
+    def _dismiss_menu(self) -> None:
+        win = self._menu_window
+        self._menu_window = None
+        if win is None:
+            return
+        try:
+            win.grab_release()
+        except tk.TclError:
+            pass
+        try:
+            win.destroy()
+        except tk.TclError:
+            pass
+
+    def _menu_toggle_lock(self) -> None:
+        self._locked.set(not self._locked.get())
+        self._toggle_lock()
+
+    def _menu_toggle_size_lock(self) -> None:
+        self._size_locked.set(not self._size_locked.get())
+        self._toggle_size_lock()
 
     def _exit_app(self) -> None:
         self._dismiss_menu()
         self._close_update_dialog()
-        self.root.after(50, self._destroy_app)
+        self.root.after_idle(self._destroy_app)
 
     def _destroy_app(self) -> None:
+        self._dismiss_menu()
+        self._close_update_dialog()
         try:
-            self.root.quit()
             self.root.destroy()
         except tk.TclError:
             pass

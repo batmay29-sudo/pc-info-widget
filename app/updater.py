@@ -80,6 +80,16 @@ def fetch_release(update_url: str) -> UpdateInfo:
         )
         response.raise_for_status()
         payload = response.json()
+    except requests.HTTPError as error:
+        status = error.response.status_code if error.response is not None else None
+        if status == 404:
+            raise UpdateError(
+                "No GitHub release was found.\n\n"
+                "Publish a release with PCInfoWidget-Setup.exe attached.\n"
+                "If the repository is private, make it public — "
+                "GitHub hides releases from the updater until then."
+            ) from error
+        raise UpdateError(f"Could not reach the update server.\n{error}") from error
     except requests.RequestException as error:
         raise UpdateError(f"Could not reach the update server.\n{error}") from error
     except ValueError as error:
